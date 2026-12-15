@@ -223,6 +223,74 @@ describe("resolveCodexNativeRoots", () => {
     ]);
   });
 
+  it("lists nested skills from an enabled Claude-compatible Codex plugin", async () => {
+    await writeFileEnsuringDir(
+      path.join(codexHome, "config.toml"),
+      '[plugins."compatible@market"]\n\n[plugins."disabled@market"]\nenabled = false\n',
+    );
+
+    for (const plugin of ["compatible", "disabled", "unconfigured"]) {
+      const root = cachedPluginRoot("market", plugin, "local");
+      await writeFileEnsuringDir(
+        path.join(root, ".claude-plugin", "plugin.json"),
+        JSON.stringify({
+          name: plugin,
+          skills: ["./skills/engineering/nested"],
+        }),
+      );
+      await writeFileEnsuringDir(
+        path.join(root, "skills", "engineering", "nested", "SKILL.md"),
+        "---\ndescription: Declared compatibility skill\n---\n",
+      );
+    }
+
+    expect((await resolveSkills()).slice(2)).toEqual([
+      {
+        path: path.join(
+          cachedPluginRoot("market", "compatible", "local"),
+          "skills",
+        ),
+        origin: "user",
+        namePrefix: "compatible:",
+        shape: "skills",
+      },
+      {
+        path: path.join(
+          cachedPluginRoot("market", "compatible", "local"),
+          "skills",
+          "engineering",
+          "nested",
+        ),
+        origin: "user",
+        namePrefix: "compatible:",
+        shape: "skill",
+      },
+    ]);
+  });
+
+  it("prefers the Codex manifest when both manifests are present", async () => {
+    await writeFileEnsuringDir(
+      path.join(codexHome, "config.toml"),
+      '[plugins."dual@market"]\nenabled = true\n',
+    );
+    const root = cachedPluginRoot("market", "dual", "1.0.0");
+    await writePluginManifest(root, { name: "dual", skills: ["native"] });
+    await writeFileEnsuringDir(
+      path.join(root, ".claude-plugin", "plugin.json"),
+      JSON.stringify({ name: "dual", skills: ["legacy"] }),
+    );
+    for (const directory of ["native", "legacy"]) {
+      await writeFileEnsuringDir(
+        path.join(root, directory, "SKILL.md"),
+        "---\ndescription: Manifest-specific skill\n---\n",
+      );
+    }
+
+    expect((await resolveSkills()).slice(2).map((skill) => skill.path)).toEqual(
+      [path.join(root, "native")],
+    );
+  });
+
   it("names a plugin after its cache directory when the manifest has no name", async () => {
     const pluginRoot = cachedPluginRoot("market", "dir-named", "2.0.0");
     await writePluginManifest(pluginRoot, {});
@@ -331,7 +399,7 @@ describe("readCodexEnabledPluginSettingsFromToml", () => {
     ]);
   });
 
-  it("ends a plugin table at the next table header and keeps the last value", () => {
+  it("keeps explicit values and defaults configured plugins to enabled", () => {
     const enabled = readCodexEnabledPluginSettingsFromToml(
       [
         "[plugins.first@market]",
@@ -344,7 +412,10 @@ describe("readCodexEnabledPluginSettingsFromToml", () => {
         "enabled = maybe",
       ].join("\r\n"),
     );
-    expect([...enabled.entries()]).toEqual([["first@market", true]]);
+    expect([...enabled.entries()]).toEqual([
+      ["first@market", true],
+      ["second@market", true],
+    ]);
   });
 });
 
